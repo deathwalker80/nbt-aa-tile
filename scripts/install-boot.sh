@@ -1,5 +1,5 @@
 #!/bin/sh
-# install-boot.sh (nbt-aa-tile 5) - installs aa-tile so that it starts at every boot.
+# install-boot.sh (nbt-aa-tile 5.1) - installs aa-tile so that it starts at every boot.
 # Run INSIDE the omap shell, after:  mount -o remount rw /net/hu-omap/fs/sda0
 #   on -f /net/hu-omap/ /bin/sh
 #   sh /mnt/umass*/nbt-aa-tile/install-boot.sh [follow|always]

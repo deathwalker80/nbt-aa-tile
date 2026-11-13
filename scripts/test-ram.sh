@@ -1,5 +1,5 @@
 #!/bin/sh
-# test-ram.sh (nbt-aa-tile 5) - TEST FROM RAM. Installs nothing, touches no file on the head unit, no mount rw:
+# test-ram.sh (nbt-aa-tile 5.1) - TEST FROM RAM. Installs nothing, touches no file on the head unit, no mount rw:
 # runs aa-tile from RAM for a fixed time, then it stops by itself, hides the tile and unregisters its MOST device.
 # Before: Android Auto running and the phone connected.
 # Run INSIDE the omap shell (on -f /net/hu-omap/ /bin/sh):
