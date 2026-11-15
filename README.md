@@ -16,6 +16,10 @@ and installed at boot with `follow`, tile shown and hidden with the phone, press
 CarLife entry in the HMI, see Requirements). Other cars and HU builds: not tested yet, use at your
 own risk and start with `test-ram.sh`.
 
+**New in 5.1, not run in a car yet:** the phone's name in the Media/Radio preview of the entry (see
+[docs/protocol.md](docs/protocol.md), DeviceInfo2), and a check that the head unit software has the CarLife entry.
+Everything else is the code of build 5. Run `test-ram.sh` first.
+
 ## Credits
 
 * **RRudkinp** - found the whole mechanism (MOST device `0x2471`, `AppState 0xCF1`, press `0xCE8`), spent several
@@ -33,7 +37,7 @@ own risk and start with `test-ram.sh`.
 
 | | nbt-aa-tile (this repo) | `NBT_TILE=1` build (Keukenrol123522) |
 |---|---|---|
-| What | separate QNX program (C, ~14 KB) | inside nbt-aad |
+| What | separate QNX program (C, ~18 KB) | inside nbt-aad |
 | Rebuild nbt-aad | no | yes |
 | Works with | any nbt-aad with the control port and state file (1.8.66 and later) | the build you compile |
 | Files changed on the HU | 2 lines at the top of `/opt/conn/bin/start_webserver.sh` (boot start only) | none |
@@ -132,8 +136,9 @@ Open points:
   versions): car, HU build, nbt-aad version, mode, and the `test<N>.log` from `test-ram.sh`.
 * **Boot start without touching head-unit files.** The NBT-AAD authors prefer added files only; today the boot start
   needs 2 lines in `start_webserver.sh`. A better hook, or nbt-aad starting aa-tile itself, would remove that.
-* **Phone name and battery on the tile**, as CarPlay shows them. The CarLife device has `DeviceInfo` functions that
-  look like the right place; not tried yet.
+* **Phone name in the car.** 5.1 answers `DeviceInfo2` with the phone's name (taken from nbt-aad's log); the HMI
+  uses it in the Media/Radio preview. It needs test reports. The record has no battery field, and the tile's own
+  layout has no text for the name.
 * **Icon and label** of the tile without modifying head-unit files.
 
 ## Licence

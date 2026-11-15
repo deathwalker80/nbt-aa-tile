@@ -1,5 +1,5 @@
 #!/bin/sh
-# status.sh (nbt-aa-tile 5) - READ ONLY. Shows the state of the boot install.
+# status.sh (nbt-aa-tile 5.1) - READ ONLY. Shows the state of the boot install.
 #   on -f /net/hu-omap/ /bin/sh
 #   sh /mnt/umass*/nbt-aa-tile/status.sh
 

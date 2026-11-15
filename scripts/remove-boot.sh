@@ -1,5 +1,5 @@
 #!/bin/sh
-# remove-boot.sh (nbt-aa-tile 5) - removes the boot start of aa-tile and puts start_webserver.sh back.
+# remove-boot.sh (nbt-aa-tile 5.1) - removes the boot start of aa-tile and puts start_webserver.sh back.
 # Run INSIDE the omap shell, after:  mount -o remount rw /net/hu-omap/fs/sda0
 #   on -f /net/hu-omap/ /bin/sh
 #   sh /mnt/umass*/nbt-aa-tile/remove-boot.sh

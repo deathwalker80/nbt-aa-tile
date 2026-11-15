@@ -9,6 +9,10 @@
  *   - when the driver presses the tile or the Media/Radio entry (Set fkt 0xCE8, 1 byte) it sends "show" to
  *     nbt-aad's control port (UDP 127.0.0.1:52790), the same message the iDrive Android Auto menu entry sends;
  *   - on exit it hides the tile and unregisters the device (request 0x4).
+ * Since 5.1: when the phone's name is known (the line "ServiceRequest from the phone: '<name>' <address>" in
+ * nbt-aad's log), a subscription to 0xCC8 (DeviceInfo2) is answered with a Status carrying one CarLife device
+ * record with that name instead of the Error; the iDrive shows it in the Media/Radio preview. The record's status
+ * byte is 0, so the iDrive's "CarLife available / active" flags stay exactly as they were with the Error.
  * As in that patch, messages are only sent from the DSI callback thread.
  *
  * It never sends setCommunicationCtrl (0xC) or any other request that changes the MOST setup.
@@ -33,12 +37,16 @@ int strncmp(const char*, const char*, unsigned); int usleep(unsigned); void exit
 unsigned long strtoul(const char*, char**, int);
 int open(const char*, int, ...); int read(int, void*, unsigned); int close(int);
 int write(int, const void*, unsigned); void _exit(int);
+long lseek(int, long, int);
+/* QNX struct dirent (lib/c/public/dirent.h): 8 bytes d_ino, 8 bytes d_offset, 2 d_reclen, 2 d_namelen, d_name */
+typedef struct { u8 ino_off[16]; short d_reclen; short d_namelen; char d_name[1]; } QnxDirent;
+void* opendir(const char*); QnxDirent* readdir(void*); int closedir(void*);
 int socket(int, int, int); int sendto(int, const void*, unsigned, int, const void*, unsigned);
 typedef void (*sighandler_t)(int); sighandler_t signal(int, sighandler_t);
 typedef struct { int dummy[16]; } pthread_attr_t; typedef int pthread_t;
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 
-#define AA_TILE_VERSION "5"
+#define AA_TILE_VERSION "5.1"
 
 #define RTLD_NOW 0x0002
 #define RTLD_GLOBAL 0x0100   /* QNX: RTLD_GLOBAL 0x0100 */
@@ -51,6 +59,7 @@ int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 #define FKT_NOTIF  0x001
 #define FKT_STATE  0xCF1   /* AppState: 0 shown, 1 hidden */
 #define FKT_PRESS  0xCE8   /* Set from the iDrive: 0 = main-menu tile, other = Media/Radio entry */
+#define FKT_DEVINFO 0xCC8  /* DeviceInfo2: list of device records, see devInfoPayload() */
 #define OP_SET     0x0
 #define OP_STATUS  0xC
 #define OP_ERROR   0xF
@@ -141,11 +150,9 @@ static void sendMsg(u16 fkt, u8 op, const u8* data, u32 n) {
     sendRequest(REQ_PROCESS_MESSAGE, &v);
 }
 
-/* Wanted AppState: always, or from nbt-aad's state file ("connected <pid> <overlay>") */
-static int wanted(void) {
+/* 1 while nbt-aad's state file says "connected <pid> <overlay>" */
+static int aaConnected(void) {
     char b[48]; int fd, n;
-    if (g_stop) return 0;
-    if (g_always) return 1;
     fd = open("/dev/shmem/nbt-aad-state", 0);
     if (fd < 0) return 0;
     n = read(fd, b, sizeof(b) - 1);
@@ -153,6 +160,161 @@ static int wanted(void) {
     if (n <= 0) return 0;
     b[n] = 0;
     return !strncmp(b, "connected", 9);
+}
+
+/* Wanted AppState: always, or from nbt-aad's state file */
+static int wanted(void) {
+    if (g_stop) return 0;
+    if (g_always) return 1;
+    return aaConnected();
+}
+
+/* ---- phone name for DeviceInfo2 (5.1) --------------------------------------------------------------------------
+ * Wire format of DeviceInfo2 Status, read from the iDrive's own parser (HmiMain3D NBTevo_Y21432J, CAuxIn_DeviceInfo2):
+ *   u8 position x (0 = the whole list follows), u8 position y (must be 0), then up to 10 records:
+ *   u8 device number, u8 status, u8 class, u8 type, name string (max 30 characters), serial string (max 50).
+ *   A string is one encoding byte (2 = UTF-8), the text and a zero byte.
+ * The iDrive's CarLife code only looks at records of type 0x12; status 1, 2 or 5 would mean "CarLife available"
+ * and 2 "CarLife active". aa-tile sends status 0: both stay false, as they are when the function answers Error. */
+#define NAME_MAX_CHARS 30
+static char g_name[96];                       /* callback thread: the name being sent (clean UTF-8, at most 90 bytes) */
+static char g_pend[96];                       /* main thread -> callback thread, valid while g_pendSet is 1 */
+static volatile int g_pendSet, g_subDev, g_names;
+
+/* Copies s[0..n) to dst as clean UTF-8: printable ASCII and well-formed 2- and 3-byte sequences only (no control
+ * characters, no 4-byte sequences, which need two UTF-16 units), at most NAME_MAX_CHARS characters. Returns bytes. */
+static unsigned cleanName(char* dst, const u8* s, unsigned n) {
+    unsigned i = 0, o = 0, chars = 0;
+    while (i < n && chars < NAME_MAX_CHARS) {
+        u8 c = s[i];
+        if (c >= 0x20 && c < 0x7f) {
+            dst[o++] = (char)c; i += 1; chars++;
+        } else if (c >= 0xc2 && c <= 0xdf && i + 1 < n && (s[i + 1] & 0xc0) == 0x80) {
+            dst[o++] = (char)c; dst[o++] = (char)s[i + 1]; i += 2; chars++;
+        } else if (c >= 0xe0 && c <= 0xef && i + 2 < n && (s[i + 1] & 0xc0) == 0x80 && (s[i + 2] & 0xc0) == 0x80 &&
+                   !(c == 0xe0 && s[i + 1] < 0xa0) && !(c == 0xed && s[i + 1] >= 0xa0)) {
+            dst[o++] = (char)c; dst[o++] = (char)s[i + 1]; dst[o++] = (char)s[i + 2]; i += 3; chars++;
+        } else {
+            i += 1;
+        }
+    }
+    dst[o] = 0;
+    return o;
+}
+
+static int isHexDigit(u8 c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); }
+
+/* 17 bytes "AA:BB:CC:DD:EE:FF" */
+static int isAddress(const u8* p) {
+    unsigned i;
+    for (i = 0; i < 17; ++i) {
+        if (i % 3 == 2) { if (p[i] != ':') return 0; }
+        else if (!isHexDigit(p[i])) return 0;
+    }
+    return 1;
+}
+
+/* One log line "... ServiceRequest from the phone: '<name>' AA:BB:CC:DD:EE:FF service ..." -> out (96 bytes).
+ * The name may itself contain quotes: it ends at the last quote that is followed by a space and an address. */
+static int nameFromLine(const u8* l, unsigned n, char* out) {
+    static const char pat[] = "ServiceRequest from the phone: '";
+    const unsigned pl = sizeof(pat) - 1;
+    unsigned i, k, s, e, end = 0;
+    for (i = 0; i + pl <= n; ++i) {
+        for (k = 0; k < pl && l[i + k] == (u8)pat[k]; ++k) {}
+        if (k == pl) break;
+    }
+    if (i + pl > n) return 0;
+    s = i + pl;
+    for (e = s; e + 19 <= n; ++e)
+        if (l[e] == '\'' && l[e + 1] == ' ' && isAddress(l + e + 2)) end = e;
+    if (end <= s) return 0;
+    return cleanName(out, l + s, end - s) > 0;
+}
+
+/* Last phone name in a log file. tail > 0: only the last <tail> bytes are read. Main thread only (static buffers). */
+static int scanLog(const char* path, long tail, char* out) {
+    static u8 buf[4096]; static u8 line[400];
+    char t[96]; unsigned ln = 0; int fd, n, i, skip = 0, found = 0;
+    fd = open(path, 0);
+    if (fd < 0) return 0;
+    if (tail > 0) {
+        long size = lseek(fd, 0, 2);
+        if (size > tail) { lseek(fd, size - tail, 0); skip = 1; }   /* the first, partial line is dropped */
+        else lseek(fd, 0, 0);
+    }
+    while (!g_stop && (n = read(fd, buf, sizeof(buf))) > 0) {
+        for (i = 0; i < n; ++i) {
+            u8 c = buf[i];
+            if (c == '\n') {
+                if (!skip && ln && nameFromLine(line, ln, t)) { memcpy(out, t, sizeof(t)); found = 1; }
+                ln = 0; skip = 0;
+            } else if (ln < sizeof(line)) {
+                line[ln++] = c;
+            } else {
+                skip = 1;                                           /* a line longer than the buffer is dropped */
+            }
+        }
+    }
+    close(fd);
+    return found;
+}
+
+/* Where nbt-aad logs: with "Save logs to USB" on (/var/opt/aa/usblog or /opt/aa/usblog) to <stick>/nbt-aad.log
+ * (last 2 MB read here), otherwise to the RAM log /dev/shmem/nbt-aad.log (5 MB cap, read whole). */
+static int findName(char* out) {
+    char p[96]; void* d; QnxDirent* e; unsigned k, j; int fd, ok = 0;
+    static const char tailName[] = "/nbt-aad.log";
+    fd = open("/var/opt/aa/usblog", 0);
+    if (fd < 0) fd = open("/opt/aa/usblog", 0);
+    if (fd >= 0) {
+        close(fd);
+        d = opendir("/mnt");
+        if (d) {
+            while (!ok && (e = readdir(d)) != 0) {
+                if (strncmp(e->d_name, "umass", 5)) continue;
+                memcpy(p, "/mnt/", 5); k = 5;
+                for (j = 0; e->d_name[j] && k < 64; ++j) p[k++] = e->d_name[j];
+                if (e->d_name[j]) continue;                         /* name too long: not a stick mount */
+                memcpy(p + k, tailName, sizeof(tailName));
+                ok = scanLog(p, 2L * 1024L * 1024L, out);
+            }
+            closedir(d);
+        }
+        if (ok) return 1;
+    }
+    return scanLog("/dev/shmem/nbt-aad.log", 0, out);
+}
+
+/* Main thread, every 250 ms tick: when Android Auto connects, look for the phone name (now, then twice more 10 s
+ * apart if not found). A new name is handed to the callback thread through g_pend. The last name is kept. */
+static void watchName(int tick) {
+    static int was, tries, nextAt; static char last[96];
+    char t[96]; int c = aaConnected();
+    if (c && !was) { tries = 3; nextAt = tick; }
+    was = c;
+    if (!c || !tries || tick < nextAt || g_pendSet) return;
+    if (findName(t)) {
+        tries = 0;
+        if (strcmp(t, last)) { memcpy(last, t, sizeof(t)); memcpy(g_pend, t, sizeof(t)); g_pendSet = 1; }
+    } else {
+        tries--; nextAt = tick + 40;
+    }
+}
+
+/* DeviceInfo2 Status with one CarLife record carrying g_name. Callback thread only. */
+static void sendDevInfo(void) {
+    u8 d[112]; unsigned n = 0, l = strlen(g_name);
+    if (!l || l > 90) return;
+    d[n++] = 0; d[n++] = 0;                    /* position x = 0 (whole list), y = 0 */
+    d[n++] = 1;                                /* device number */
+    d[n++] = 0;                                /* status 0: "CarLife available / active" stay false */
+    d[n++] = 0;                                /* class */
+    d[n++] = 0x12;                             /* type: CarLife */
+    d[n++] = 2; memcpy(d + n, g_name, l); n += l; d[n++] = 0;   /* name, UTF-8 */
+    d[n++] = 2; d[n++] = 0;                    /* serial: empty */
+    sendMsg(FKT_DEVINFO, OP_STATUS, d, n);
+    printf("[name] DeviceInfo2 sent with '%s'\n", g_name); fflush(0);
 }
 
 static void publish(int force) {
@@ -197,6 +359,12 @@ static void poll(void) {
         printf("[tile] tile hidden and device unregistered\n"); fflush(0);
         return;
     }
+    if (g_pendSet) {
+        memcpy(g_name, g_pend, sizeof(g_name));
+        g_pendSet = 0; g_names++;
+        printf("[name] phone name '%s'\n", g_name); fflush(0);
+        if (g_subDev && g_ctrl) sendDevInfo();
+    }
     publish(0);
 }
 
@@ -229,7 +397,9 @@ static void onMessage(const u8* pl, u32 len) {
         g_subscribed++;
         printf("[rx] iDrive (0x%04x) subscribed to function 0x%03x\n", g_ctrl, f); fflush(0);
         if (f == FKT_STATE) publish(1);
-        else { u8 e[4]; e[0] = 0x20; e[1] = 0x10; e[2] = d[3]; e[3] = d[4]; sendMsg(FKT_NOTIF, OP_ERROR, e, 4); }
+        else if (f == FKT_DEVINFO && g_name[0]) { g_subDev = 1; sendDevInfo(); }
+        else {
+            if (f == FKT_DEVINFO) g_subDev = 1;      /* no name yet: Error now, Status as soon as it is known */ u8 e[4]; e[0] = 0x20; e[1] = 0x10; e[2] = d[3]; e[3] = d[4]; sendMsg(FKT_NOTIF, OP_ERROR, e, 4); }
         return;
     }
     if (fkt == FKT_PRESS && n == 1) {
@@ -319,9 +489,10 @@ int main(int argc, char** argv) {
     for (ticks = 0; !g_stop; ++ticks) {          /* one round every 250 ms */
         usleep(250000);
         if (secs && ticks >= secs * 4) g_stop = 1;
+        watchName(ticks);
         if (ticks % 40 == 0)
-            printf("[state] callbacks=%d subscriptions=%d presses=%d shown=%d iDrive=0x%04x\n",
-                   g_callbacks, g_subscribed, g_presses, g_shown, g_ctrl), fflush(0);
+            printf("[state] callbacks=%d subscriptions=%d presses=%d shown=%d iDrive=0x%04x names=%d\n",
+                   g_callbacks, g_subscribed, g_presses, g_shown, g_ctrl, g_names), fflush(0);
     }
     printf("[tile] stopping: waiting for a callback to hide the tile (max 3 s)\n"); fflush(0);
     for (i = 0; i < 30 && !g_done && g_attached; ++i) usleep(100000);

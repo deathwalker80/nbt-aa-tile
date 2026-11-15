@@ -1,5 +1,5 @@
 #!/bin/sh
-# aa-tile-launcher.sh (nbt-aa-tile 5) - starts aa-tile at boot, with boot-loop protection.
+# aa-tile-launcher.sh (nbt-aa-tile 5.1) - starts aa-tile at boot, with boot-loop protection.
 # Started in the background at every boot by ONE line added to /opt/conn/bin/start_webserver.sh.
 # It never blocks that script (started with '&'); until nbt-aad is running it only sleeps.
 #
