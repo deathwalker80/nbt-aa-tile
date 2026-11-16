@@ -18,7 +18,7 @@ head-unit files, which this project does not do.
 | register | aa-tile -> DSYSMOSTServer | request `0x0` registerDevices: `<client u32> 1 <0x2471 u16>` |
 | subscribe | iDrive -> 0x2471 | `Set` fkt `0x001`, 5 bytes: `01 <ctrl address BE> <fkt BE>` |
 | AppState | 0x2471 -> iDrive | `Status` (op `0xC`) fkt **`0xCF1`**, 1 byte: **0 = tile shown, 1 = hidden** |
-| DeviceInfo2 (5.1) | 0x2471 -> iDrive | `Status` fkt **`0xCC8`** with one device record, only when the phone's name is known (see below) |
+| DeviceInfo2 (5.1) | 0x2471 -> iDrive | `Status` fkt **`0xCC8`** with one device record, only when the phone's name is known, before AppState "shown" (see below) |
 | other properties | 0x2471 -> iDrive | standard error (op `0xF`, fkt `0x001`): `20 10 <fkt BE>` |
 | press | iDrive -> 0x2471 | `Set` fkt **`0xCE8`**, 1 byte: 0 = main-menu tile, other = Media/Radio entry |
 | on press | aa-tile -> nbt-aad | UDP `"show"` to `127.0.0.1:52790` (nbt-aad's control port) |
@@ -48,7 +48,7 @@ others, so the iDrive keeps re-subscribing (about 230 subscriptions in 120 s wit
 ## DeviceInfo2 (0xCC8), since 5.1
 
 Read from the HMI's own parser and its CarLife code (`HmiMain3D`, `NBTevo_Y21432J`: `CAuxIn_DeviceInfo2`,
-`CDevCarGadgetCarLife::onAuxIn71_DeviceInfo2`, `CHmiCarLifeActivity::configureContentPreview`). Not run in a car yet.
+`CDevCarGadgetCarLife`, `CHmiProjectedModesPadController`).
 
 Status payload:
 
@@ -68,8 +68,15 @@ A string is one encoding byte (`0x00` UTF-16, `0x02` UTF-8), the text and a zero
 
 What aa-tile sends: one record, device number 1, **status 0**, class 0, type 0x12, the phone's name as UTF-8, an
 empty serial. With status 0 the HMI's "CarLife available" and "CarLife active" flags stay false, exactly as when the
-function answers with the error, so nothing else in the HMI changes. The Media/Radio preview of the entry reads the
-name of record 0 without looking at the status.
+function answers with the error, so nothing else in the HMI changes.
+
+Where the HMI shows the name: the main-menu tile is the "projected modes" pad (`hmiprojectedmodesid6lpad.pba`,
+`CHmiProjectedModesPadController`), with three fields: the logo, `Phone_Text` and `Phone_battery_Icon`. When the pad
+switches to CarLife it reads `Phone_Text` from the name of the first type 0x12 record (`CDevCarGadgetCarLife`,
+`getDeviceInfo2Status`), **once**. So the name must reach the HMI before the tile is shown: aa-tile holds back
+AppState "shown" until the DeviceInfo2 Status has gone out, for at most 5 s. The first 5.1 build sent the name after
+showing the tile: the iDrive accepted it (three runs on a MINI F60) and nothing appeared. The new order is not run in
+a car yet. The battery icon of that pad comes from the phone state service, not from this device.
 
 Where the name comes from: nbt-aad logs `ServiceRequest from the phone: '<name>' <address> service ...` when the
 phone asks for the connection. When Android Auto connects, aa-tile looks for the last such line in nbt-aad's log

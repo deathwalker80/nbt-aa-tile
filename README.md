@@ -16,9 +16,9 @@ and installed at boot with `follow`, tile shown and hidden with the phone, press
 CarLife entry in the HMI, see Requirements). Other cars and HU builds: not tested yet, use at your
 own risk and start with `test-ram.sh`.
 
-**New in 5.1, not run in a car yet:** the phone's name in the Media/Radio preview of the entry (see
-[docs/protocol.md](docs/protocol.md), DeviceInfo2), and a check that the head unit software has the CarLife entry.
-Everything else is the code of build 5. Run `test-ram.sh` first.
+**New in 5.1:** a check that the head unit software has the CarLife entry, and the phone's name under the tile's
+logo (see [docs/protocol.md](docs/protocol.md), DeviceInfo2). The name is **not confirmed in a car yet**. Everything
+else is the code of build 5. Run `test-ram.sh` first.
 
 ## Credits
 
@@ -136,9 +136,9 @@ Open points:
   versions): car, HU build, nbt-aad version, mode, and the `test<N>.log` from `test-ram.sh`.
 * **Boot start without touching head-unit files.** The NBT-AAD authors prefer added files only; today the boot start
   needs 2 lines in `start_webserver.sh`. A better hook, or nbt-aad starting aa-tile itself, would remove that.
-* **Phone name in the car.** 5.1 answers `DeviceInfo2` with the phone's name (taken from nbt-aad's log); the HMI
-  uses it in the Media/Radio preview. It needs test reports. The record has no battery field, and the tile's own
-  layout has no text for the name.
+* **Phone name in the car.** 5.1 answers `DeviceInfo2` with the phone's name (taken from nbt-aad's log) before it
+  shows the tile; the tile has a text field for it. It needs test reports. The battery icon next to it comes from
+  the HMI's phone state service and stays unknown.
 * **Icon and label** of the tile without modifying head-unit files.
 
 ## Licence

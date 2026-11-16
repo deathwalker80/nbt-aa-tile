@@ -46,7 +46,7 @@ typedef void (*sighandler_t)(int); sighandler_t signal(int, sighandler_t);
 typedef struct { int dummy[16]; } pthread_attr_t; typedef int pthread_t;
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 
-#define AA_TILE_VERSION "5.1"
+#define AA_TILE_VERSION "5.1-b2"
 
 #define RTLD_NOW 0x0002
 #define RTLD_GLOBAL 0x0100   /* QNX: RTLD_GLOBAL 0x0100 */
@@ -175,11 +175,16 @@ static int wanted(void) {
  *   u8 device number, u8 status, u8 class, u8 type, name string (max 30 characters), serial string (max 50).
  *   A string is one encoding byte (2 = UTF-8), the text and a zero byte.
  * The iDrive's CarLife code only looks at records of type 0x12; status 1, 2 or 5 would mean "CarLife available"
- * and 2 "CarLife active". aa-tile sends status 0: both stay false, as they are when the function answers Error. */
+ * and 2 "CarLife active". aa-tile sends status 0: both stay false, as they are when the function answers Error.
+ * Where the name is shown: the main-menu tile is the HMI's "projected modes" pad (CHmiProjectedModesPadController);
+ * when it switches to CarLife it reads the name of the first type 0x12 record (CDevCarGadgetCarLife,
+ * getDeviceInfo2Status) into its Phone_Text field, once. So the name has to be there before the tile is shown:
+ * publish() waits for it (see holdShow). */
 #define NAME_MAX_CHARS 30
 static char g_name[96];                       /* callback thread: the name being sent (clean UTF-8, at most 90 bytes) */
 static char g_pend[96];                       /* main thread -> callback thread, valid while g_pendSet is 1 */
 static volatile int g_pendSet, g_subDev, g_names;
+static volatile int g_tick, g_nameSent;       /* main-thread tick (250 ms); 1 once a DeviceInfo2 Status has gone out */
 
 /* Copies s[0..n) to dst as clean UTF-8: printable ASCII and well-formed 2- and 3-byte sequences only (no control
  * characters, no 4-byte sequences, which need two UTF-16 units), at most NAME_MAX_CHARS characters. Returns bytes. */
@@ -314,13 +319,26 @@ static void sendDevInfo(void) {
     d[n++] = 2; memcpy(d + n, g_name, l); n += l; d[n++] = 0;   /* name, UTF-8 */
     d[n++] = 2; d[n++] = 0;                    /* serial: empty */
     sendMsg(FKT_DEVINFO, OP_STATUS, d, n);
+    g_nameSent = 1;
     printf("[name] DeviceInfo2 sent with '%s'\n", g_name); fflush(0);
+}
+
+/* 1 while showing the tile should wait for the phone name: Android Auto is connected, no DeviceInfo2 has gone out
+ * yet in this run, and less than HOLD_TICKS have passed since the tile was first wanted. Callback thread only. */
+#define HOLD_TICKS 20                          /* 5 s */
+static int holdShow(void) {
+    static int since = -1;
+    if (g_nameSent || !aaConnected()) { since = -1; return 0; }
+    if (since < 0) { since = g_tick; printf("[name] tile waits for the phone name (max %d s)\n", HOLD_TICKS / 4); fflush(0); }
+    if (g_tick - since >= HOLD_TICKS) { printf("[name] no phone name in time: tile shown without it\n"); fflush(0); g_nameSent = 1; return 0; }
+    return 1;
 }
 
 static void publish(int force) {
     int w; u8 d;
     if (!g_ctrl || !g_devDone) return;
     w = wanted();
+    if (w && g_shown != 1 && holdShow()) w = 0;   /* not yet: the name goes first */
     if (!force && w == g_shown) return;
     d = w ? 0 : 1;
     sendMsg(FKT_STATE, OP_STATUS, &d, 1);
@@ -488,6 +506,7 @@ int main(int argc, char** argv) {
     if (pthread_create(&t, 0, thr, 0) != 0) { printf("[dsi] thread FAILED\n"); return 1; }
     for (ticks = 0; !g_stop; ++ticks) {          /* one round every 250 ms */
         usleep(250000);
+        g_tick = ticks;
         if (secs && ticks >= secs * 4) g_stop = 1;
         watchName(ticks);
         if (ticks % 40 == 0)
